@@ -188,7 +188,7 @@
   )
 )
 
-;; @desc Helper function to mint multiple child stones
+;; @desc Helper function to mint multiple child stones using fold
 ;; @param owner: Owner of the new stones
 ;; @param parent-id: Parent token ID
 ;; @param stones: List of stone data
@@ -198,25 +198,21 @@
     (parent-id uint) 
     (stones (list 10 {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)}))
   )
-  (map (mint-single-child-stone owner parent-id) stones)
+  (get tokens (fold mint-child-stone-fold stones {owner: owner, parent-id: parent-id, tokens: (list)}))
 )
 
-;; @desc Helper function to mint a single child stone
-;; @param owner: Owner of the new stone
-;; @param parent-id: Parent token ID
-;; @param child-data: Stone data
-;; @returns uint: New token ID
-(define-private (mint-single-child-stone
-    (owner principal)
-    (parent-id uint)
-    (child-data {
-      carats: uint,
-      color: (string-ascii 1),
-      clarity: (string-ascii 4),
-      metadata-uri: (string-utf8 256)
-    })
+;; @desc Helper function for folding child stone creation
+;; @param child-data: Stone data for the child
+;; @param acc: Accumulator containing context and token list
+;; @returns updated accumulator
+(define-private (mint-child-stone-fold 
+    (child-data {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)})
+    (acc {owner: principal, parent-id: uint, tokens: (list 10 uint)})
   )
   (let (
+    (owner (get owner acc))
+    (parent-id (get parent-id acc))
+    (current-tokens (get tokens acc))
     (new-token-id (+ (var-get last-token-id) u1))
     (parent-metadata (unwrap-panic (map-get? diamond-metadata parent-id)))
     (parent-origin (get mine-origin parent-metadata))
@@ -232,8 +228,19 @@
       metadata-uri: (get metadata-uri child-data)
     })
     (var-set last-token-id new-token-id)
-    new-token-id
+    {
+      owner: owner,
+      parent-id: parent-id,
+      tokens: (unwrap-panic (as-max-len? (append current-tokens new-token-id) u10))
+    }
   )
+)
+
+;; @desc Helper function to extract tokens from fold result - DEPRECATED, now using direct access
+;; @param fold-result: Result from mint-child-stone-fold
+;; @returns (list 10 uint): List of token IDs
+(define-private (extract-tokens (fold-result {owner: principal, parent-id: uint, tokens: (list 10 uint)}))
+  (get tokens fold-result)
 )
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
