@@ -22,6 +22,9 @@
 (define-constant ERR_TOKEN_IS_SPLIT (err u107))
 (define-constant ERR_NFT_BURN_FAILED (err u108))
 (define-constant ERR_NFT_MINT_FAILED (err u109))
+(define-constant ERR_INVALID_PRINCIPAL (err u110))
+(define-constant ERR_INVALID_STRING (err u111))
+(define-constant ERR_INVALID_TOKEN_ID (err u112))
 
 ;; --- NFT Definition ---
 (define-non-fungible-token diamond-twin uint)
@@ -46,6 +49,53 @@
 })
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Input Validation Helper Functions
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; @desc Validates that a principal is not the zero address
+;; @param p: Principal to validate
+;; @returns bool: True if valid
+(define-private (is-valid-principal (p principal))
+  (not (is-eq p 'SP000000000000000000002Q6VF78))
+)
+
+;; @desc Validates color grade (D-Z scale)
+;; @param color: Color string to validate
+;; @returns bool: True if valid
+(define-private (is-valid-color (color (string-ascii 1)))
+  (or (is-eq color "D") (is-eq color "E") (is-eq color "F") (is-eq color "G") 
+      (is-eq color "H") (is-eq color "I") (is-eq color "J") (is-eq color "K")
+      (is-eq color "L") (is-eq color "M") (is-eq color "N") (is-eq color "O")
+      (is-eq color "P") (is-eq color "Q") (is-eq color "R") (is-eq color "S")
+      (is-eq color "T") (is-eq color "U") (is-eq color "V") (is-eq color "W")
+      (is-eq color "X") (is-eq color "Y") (is-eq color "Z"))
+)
+
+;; @desc Validates clarity grade
+;; @param clarity: Clarity string to validate  
+;; @returns bool: True if valid
+(define-private (is-valid-clarity (clarity (string-ascii 4)))
+  (or (is-eq clarity "FL") (is-eq clarity "IF") (is-eq clarity "VVS1") 
+      (is-eq clarity "VVS2") (is-eq clarity "VS1") (is-eq clarity "VS2")
+      (is-eq clarity "SI1") (is-eq clarity "SI2") (is-eq clarity "I1")
+      (is-eq clarity "I2") (is-eq clarity "I3"))
+)
+
+;; @desc Validates mine origin string (non-empty, reasonable length)
+;; @param mine: Mine origin string to validate
+;; @returns bool: True if valid
+(define-private (is-valid-mine-origin (mine (string-ascii 64)))
+  (and (> (len mine) u0) (<= (len mine) u64))
+)
+
+;; @desc Validates metadata URI string (non-empty, reasonable length)
+;; @param uri: URI string to validate
+;; @returns bool: True if valid
+(define-private (is-valid-metadata-uri (uri (string-utf8 256)))
+  (and (> (len uri) u0) (<= (len uri) u256))
+)
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Administrative Functions
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -55,6 +105,7 @@
 (define-public (set-contract-admin (new-admin principal))
   (begin
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
+    (asserts! (is-valid-principal new-admin) ERR_INVALID_PRINCIPAL)
     (var-set contract-admin new-admin)
     (ok true)
   )
@@ -66,6 +117,7 @@
 (define-public (add-gemologist (gemologist principal))
   (begin
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
+    (asserts! (is-valid-principal gemologist) ERR_INVALID_PRINCIPAL)
     (map-set certified-gemologists gemologist true)
     (ok true)
   )
@@ -77,6 +129,7 @@
 (define-public (remove-gemologist (gemologist principal))
   (begin
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
+    (asserts! (is-valid-principal gemologist) ERR_INVALID_PRINCIPAL)
     (map-delete certified-gemologists gemologist)
     (ok true)
   )
@@ -98,6 +151,11 @@
   (let ((token-id (+ (var-get last-token-id) u1)))
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
     (asserts! (> carats u0) ERR_INVALID_CHILD_DATA)
+    (asserts! (is-valid-principal owner) ERR_INVALID_PRINCIPAL)
+    (asserts! (is-valid-color color) ERR_INVALID_STRING)
+    (asserts! (is-valid-clarity clarity) ERR_INVALID_STRING)
+    (asserts! (is-valid-mine-origin mine-origin) ERR_INVALID_STRING)
+    (asserts! (is-valid-metadata-uri metadata-uri) ERR_INVALID_STRING)
     (try! (nft-mint? diamond-twin token-id owner))
     (map-set diamond-metadata token-id {
       parent-id: none,
@@ -121,6 +179,10 @@
 (define-public (transfer (token-id uint) (sender principal) (recipient principal))
   (begin
     (asserts! (is-eq tx-sender sender) ERR_UNAUTHORIZED)
+    (asserts! (> token-id u0) ERR_INVALID_TOKEN_ID)
+    (asserts! (is-valid-principal sender) ERR_INVALID_PRINCIPAL)
+    (asserts! (is-valid-principal recipient) ERR_INVALID_PRINCIPAL)
+    (asserts! (not (is-eq sender recipient)) ERR_INVALID_PRINCIPAL)
     (try! (nft-transfer? diamond-twin token-id sender recipient))
     (ok true)
   )
@@ -216,16 +278,26 @@
     (new-token-id (+ (var-get last-token-id) u1))
     (parent-metadata (unwrap-panic (map-get? diamond-metadata parent-id)))
     (parent-origin (get mine-origin parent-metadata))
+    (child-carats (get carats child-data))
+    (child-color (get color child-data))
+    (child-clarity (get clarity child-data))
+    (child-uri (get metadata-uri child-data))
   )
+    ;; Validate child data
+    (asserts! (> child-carats u0) (panic ERR_INVALID_CHILD_DATA))
+    (asserts! (is-valid-color child-color) (panic ERR_INVALID_STRING))
+    (asserts! (is-valid-clarity child-clarity) (panic ERR_INVALID_STRING))
+    (asserts! (is-valid-metadata-uri child-uri) (panic ERR_INVALID_STRING))
+
     (unwrap-panic (nft-mint? diamond-twin new-token-id owner))
     (map-set diamond-metadata new-token-id {
       parent-id: (some parent-id),
       is-rough: false,
-      carats: (get carats child-data),
-      color: (get color child-data),
-      clarity: (get clarity child-data),
+      carats: child-carats,
+      color: child-color,
+      clarity: child-clarity,
       mine-origin: parent-origin,
-      metadata-uri: (get metadata-uri child-data)
+      metadata-uri: child-uri
     })
     (var-set last-token-id new-token-id)
     {
