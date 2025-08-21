@@ -20,6 +20,8 @@
 (define-constant ERR_INVALID_CHILD_DATA (err u105))
 (define-constant ERR_WEIGHT_MISMATCH (err u106))
 (define-constant ERR_TOKEN_IS_SPLIT (err u107))
+(define-constant ERR_NFT_BURN_FAILED (err u108))
+(define-constant ERR_NFT_MINT_FAILED (err u109))
 
 ;; --- NFT Definition ---
 (define-non-fungible-token diamond-twin uint)
@@ -49,34 +51,36 @@
 
 ;; @desc Sets the contract administrator.
 ;; @param new-admin: The principal of the new administrator.
-;; @returns (response bool bool)
+;; @returns (response bool uint)
 (define-public (set-contract-admin (new-admin principal))
   (begin
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
-    (ok (var-set contract-admin new-admin))
+    (var-set contract-admin new-admin)
+    (ok true)
   )
 )
 
 ;; @desc Adds a new gemologist to the whitelist.
 ;; @param gemologist: The principal of the gemologist to add.
-;; @returns (response bool bool)
+;; @returns (response bool uint)
 (define-public (add-gemologist (gemologist principal))
   (begin
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
-    (ok (map-set certified-gemologists gemologist true))
+    (map-set certified-gemologists gemologist true)
+    (ok true)
   )
 )
 
 ;; @desc Removes a gemologist from the whitelist.
 ;; @param gemologist: The principal of the gemologist to remove.
-;; @returns (response bool bool)
+;; @returns (response bool uint)
 (define-public (remove-gemologist (gemologist principal))
   (begin
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
-    (ok (map-delete certified-gemologists gemologist))
+    (map-delete certified-gemologists gemologist)
+    (ok true)
   )
 )
-
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Core NFT and Provenance Functions
@@ -89,10 +93,11 @@
 ;; @param clarity: The clarity grade.
 ;; @param mine-origin: The mine the diamond was extracted from.
 ;; @param metadata-uri: URI for additional data.
-;; @returns (response uint) The new token ID.
+;; @returns (response uint uint) The new token ID.
 (define-public (mint-rough-diamond (owner principal) (carats uint) (color (string-ascii 1)) (clarity (string-ascii 4)) (mine-origin (string-ascii 64)) (metadata-uri (string-utf8 256)))
-  (let ((token-id (+ u1 (var-get last-token-id))))
+  (let ((token-id (+ (var-get last-token-id) u1)))
     (asserts! (is-eq tx-sender (var-get contract-admin)) ERR_UNAUTHORIZED)
+    (asserts! (> carats u0) ERR_INVALID_CHILD_DATA)
     (try! (nft-mint? diamond-twin token-id owner))
     (map-set diamond-metadata token-id {
       parent-id: none,
@@ -112,12 +117,28 @@
 ;; @param token-id: The ID of the diamond NFT to transfer.
 ;; @param sender: The current owner.
 ;; @param recipient: The new owner.
-;; @returns (response bool bool)
+;; @returns (response bool uint)
 (define-public (transfer (token-id uint) (sender principal) (recipient principal))
   (begin
     (asserts! (is-eq tx-sender sender) ERR_UNAUTHORIZED)
-    (nft-transfer? diamond-twin token-id sender recipient)
+    (try! (nft-transfer? diamond-twin token-id sender recipient))
+    (ok true)
   )
+)
+
+;; @desc Helper function to sum carats from child stones
+;; @param stones: List of child stone data
+;; @returns uint: Total carats
+(define-private (sum-carats (stones (list 10 {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)})))
+  (fold add-carats stones u0)
+)
+
+;; @desc Helper function for folding carat values
+;; @param stone: Single stone data
+;; @param acc: Accumulator for total carats
+;; @returns uint: Updated accumulator
+(define-private (add-carats (stone {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)}) (acc uint))
+  (+ acc (get carats stone))
 )
 
 ;; @desc Splits a rough diamond into multiple smaller, cut stones.
@@ -125,7 +146,7 @@
 ;; new child NFTs, preserving the provenance link.
 ;; @param rough-token-id: The ID of the rough diamond NFT to split.
 ;; @param child-stones: A list of tuples, each defining a new cut stone.
-;; @returns (response (list 10 uint)) A list of the new token IDs.
+;; @returns (response (list 10 uint) uint) A list of the new token IDs.
 (define-public (split-rough-diamond
     (rough-token-id uint)
     (child-stones (list 10 {
@@ -136,32 +157,56 @@
     }))
   )
   (let (
-    (owner (unwrap! (nft-get-owner? diamond-twin rough-token-id) ERR_TOKEN_NOT_FOUND))
-    (parent-metadata (unwrap! (map-get? diamond-metadata rough-token-id) ERR_TOKEN_NOT_FOUND))
-    (total-child-weight (fold + (map get-carats-from-tuple child-stones) u0))
+    (owner-result (nft-get-owner? diamond-twin rough-token-id))
+    (metadata-result (map-get? diamond-metadata rough-token-id))
+    (gemologist-result (map-get? certified-gemologists contract-caller))
   )
-    ;; --- Pre-checks ---
-    (asserts! (is-eq tx-sender owner) ERR_NOT_TOKEN_OWNER)
-    (asserts! (unwrap! (map-get? certified-gemologists contract-caller) ERR_GEMOLOGIST_NOT_FOUND))
-    (asserts! (get is-rough parent-metadata) ERR_TOKEN_NOT_ROUGH)
-    (asserts! (> (len child-stones) u0) ERR_INVALID_CHILD_DATA)
-    (asserts! (<= total-child-weight (get carats parent-metadata)) ERR_WEIGHT_MISMATCH)
+    (asserts! (is-some owner-result) ERR_TOKEN_NOT_FOUND)
+    (asserts! (is-some metadata-result) ERR_TOKEN_NOT_FOUND)
+    (asserts! (is-some gemologist-result) ERR_GEMOLOGIST_NOT_FOUND)
 
-    ;; --- Burn the parent NFT ---
-    (try! (nft-burn? diamond-twin rough-token-id owner))
-    ;; Mark parent as split to prevent re-use, but keep metadata for history
-    (map-set diamond-metadata rough-token-id (merge parent-metadata { is-rough: false }))
+    (let (
+      (owner (unwrap-panic owner-result))
+      (parent-metadata (unwrap-panic metadata-result))
+      (total-child-weight (sum-carats child-stones))
+    )
+      ;; --- Pre-checks ---
+      (asserts! (is-eq tx-sender owner) ERR_NOT_TOKEN_OWNER)
+      (asserts! (unwrap-panic gemologist-result) ERR_GEMOLOGIST_NOT_FOUND)
+      (asserts! (get is-rough parent-metadata) ERR_TOKEN_NOT_ROUGH)
+      (asserts! (> (len child-stones) u0) ERR_INVALID_CHILD_DATA)
+      (asserts! (<= total-child-weight (get carats parent-metadata)) ERR_WEIGHT_MISMATCH)
 
-    ;; --- Mint child NFTs ---
-    (ok (map (mint-child-stone owner rough-token-id) child-stones))
-  ))
+      ;; --- Burn the parent NFT ---
+      (try! (nft-burn? diamond-twin rough-token-id owner))
+      ;; Mark parent as split to prevent re-use, but keep metadata for history
+      (map-set diamond-metadata rough-token-id (merge parent-metadata { is-rough: false }))
 
-;; --- Private helper function for split-rough-diamond ---
-(define-private (get-carats-from-tuple (stone {carats: uint}))
-  (get carats stone)
+      ;; --- Mint child NFTs ---
+      (ok (mint-child-stones owner rough-token-id child-stones))
+    )
+  )
 )
 
-(define-private (mint-child-stone
+;; @desc Helper function to mint multiple child stones
+;; @param owner: Owner of the new stones
+;; @param parent-id: Parent token ID
+;; @param stones: List of stone data
+;; @returns (list 10 uint): List of new token IDs
+(define-private (mint-child-stones 
+    (owner principal) 
+    (parent-id uint) 
+    (stones (list 10 {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)}))
+  )
+  (map (mint-single-child-stone owner parent-id) stones)
+)
+
+;; @desc Helper function to mint a single child stone
+;; @param owner: Owner of the new stone
+;; @param parent-id: Parent token ID
+;; @param child-data: Stone data
+;; @returns uint: New token ID
+(define-private (mint-single-child-stone
     (owner principal)
     (parent-id uint)
     (child-data {
@@ -172,10 +217,11 @@
     })
   )
   (let (
-    (new-token-id (+ u1 (var-get last-token-id)))
-    (parent-origin (get mine-origin (unwrap! (map-get? diamond-metadata parent-id) ERR_TOKEN_NOT_FOUND)))
+    (new-token-id (+ (var-get last-token-id) u1))
+    (parent-metadata (unwrap-panic (map-get? diamond-metadata parent-id)))
+    (parent-origin (get mine-origin parent-metadata))
   )
-    (try! (nft-mint? diamond-twin new-token-id owner))
+    (unwrap-panic (nft-mint? diamond-twin new-token-id owner))
     (map-set diamond-metadata new-token-id {
       parent-id: (some parent-id),
       is-rough: false,
@@ -196,33 +242,63 @@
 
 ;; @desc Gets the owner of a specific diamond NFT.
 ;; @param token-id: The ID of the token.
-;; @returns (response (optional principal))
+;; @returns (response (optional principal) uint)
 (define-read-only (get-owner (token-id uint))
   (ok (nft-get-owner? diamond-twin token-id))
 )
 
 ;; @desc Gets the metadata for a specific diamond NFT.
 ;; @param token-id: The ID of the token.
-;; @returns (response (optional (tuple)))
+;; @returns (response (optional {parent-id: (optional uint), is-rough: bool, carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), mine-origin: (string-ascii 64), metadata-uri: (string-utf8 256)}) uint)
 (define-read-only (get-diamond-metadata (token-id uint))
   (ok (map-get? diamond-metadata token-id))
 )
 
 ;; @desc Gets the total number of diamonds ever minted (both active and burned).
-;; @returns (response uint)
+;; @returns (response uint uint)
 (define-read-only (get-last-token-id)
   (ok (var-get last-token-id))
 )
 
 ;; @desc Checks if a principal is a whitelisted gemologist.
 ;; @param who: The principal to check.
-;; @returns (response bool)
+;; @returns (response bool uint)
 (define-read-only (is-gemologist (who principal))
   (ok (default-to false (map-get? certified-gemologists who)))
 )
 
 ;; @desc Gets the current contract administrator.
-;; @returns (response principal)
+;; @returns (response principal uint)
 (define-read-only (get-contract-admin)
   (ok (var-get contract-admin))
+)
+
+;; @desc Gets the provenance chain for a diamond (parent relationships)
+;; @param token-id: The ID of the token to trace
+;; @returns (response (list 10 uint) uint) List of parent token IDs
+(define-read-only (get-provenance-chain (token-id uint))
+  (let ((metadata (map-get? diamond-metadata token-id)))
+    (match metadata
+      meta-data (match (get parent-id meta-data)
+        parent-id (ok (list parent-id))
+        (ok (list))
+      )
+      (err ERR_TOKEN_NOT_FOUND)
+    )
+  )
+)
+
+;; @desc Check if a token has been split (burned but metadata remains)
+;; @param token-id: The ID of the token to check
+;; @returns (response bool uint)
+(define-read-only (is-token-split (token-id uint))
+  (let (
+    (metadata (map-get? diamond-metadata token-id))
+    (owner (nft-get-owner? diamond-twin token-id))
+  )
+    (match metadata
+      meta-data (ok (and (not (get is-rough meta-data)) (is-none owner)))
+      (ok false)
+    )
+  )
 )
