@@ -188,19 +188,33 @@
   )
 )
 
+;; @desc Validates a list of child stone data
+;; @param stones: List of child stone data to validate
+;; @returns bool: True if all stones are valid
+(define-private (validate-child-stones (stones (list 10 {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)})))
+  (fold validate-single-child-stone stones true)
+)
+
+;; @desc Validates a single child stone data
+;; @param stone: Child stone data to validate
+;; @param acc: Accumulator (true if all previous stones were valid)
+;; @returns bool: True if this stone and all previous are valid
+(define-private (validate-single-child-stone 
+    (stone {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)}) 
+    (acc bool)
+  )
+  (and acc
+       (> (get carats stone) u0)
+       (is-valid-color (get color stone))
+       (is-valid-clarity (get clarity stone))
+       (is-valid-metadata-uri (get metadata-uri stone)))
+)
+
 ;; @desc Helper function to sum carats from child stones
 ;; @param stones: List of child stone data
 ;; @returns uint: Total carats
 (define-private (sum-carats (stones (list 10 {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)})))
   (fold add-carats stones u0)
-)
-
-;; @desc Helper function for folding carat values
-;; @param stone: Single stone data
-;; @param acc: Accumulator for total carats
-;; @returns uint: Updated accumulator
-(define-private (add-carats (stone {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)}) (acc uint))
-  (+ acc (get carats stone))
 )
 
 ;; @desc Splits a rough diamond into multiple smaller, cut stones.
@@ -232,20 +246,21 @@
       (parent-metadata (unwrap-panic metadata-result))
       (total-child-weight (sum-carats child-stones))
     )
+;; @desc Helper function for folding carat values
+;; @param stone: Single stone data
+;; @param acc: Accumulator for total carats
+;; @returns uint: Updated accumulator
+(define-private (add-carats (stone {carats: uint, color: (string-ascii 1), clarity: (string-ascii 4), metadata-uri: (string-utf8 256)}) (acc uint))
+  (+ acc (get carats stone))
+)
+
       ;; --- Pre-checks ---
       (asserts! (is-eq tx-sender owner) ERR_NOT_TOKEN_OWNER)
       (asserts! (unwrap-panic gemologist-result) ERR_GEMOLOGIST_NOT_FOUND)
       (asserts! (get is-rough parent-metadata) ERR_TOKEN_NOT_ROUGH)
       (asserts! (> (len child-stones) u0) ERR_INVALID_CHILD_DATA)
+      (asserts! (validate-child-stones child-stones) ERR_INVALID_CHILD_DATA)
       (asserts! (<= total-child-weight (get carats parent-metadata)) ERR_WEIGHT_MISMATCH)
-
-      ;; --- Burn the parent NFT ---
-      (try! (nft-burn? diamond-twin rough-token-id owner))
-      ;; Mark parent as split to prevent re-use, but keep metadata for history
-      (map-set diamond-metadata rough-token-id (merge parent-metadata { is-rough: false }))
-
-      ;; --- Mint child NFTs ---
-      (ok (mint-child-stones owner rough-token-id child-stones))
     )
   )
 )
@@ -263,6 +278,14 @@
   (get tokens (fold mint-child-stone-fold stones {owner: owner, parent-id: parent-id, tokens: (list)}))
 )
 
+      ;; --- Burn the parent NFT ---
+      (try! (nft-burn? diamond-twin rough-token-id owner))
+      ;; Mark parent as split to prevent re-use, but keep metadata for history
+      (map-set diamond-metadata rough-token-id (merge parent-metadata { is-rough: false }))
+
+      ;; --- Mint child NFTs ---
+      (ok (mint-child-stones owner rough-token-id child-stones))
+
 ;; @desc Helper function for folding child stone creation
 ;; @param child-data: Stone data for the child
 ;; @param acc: Accumulator containing context and token list
@@ -278,26 +301,16 @@
     (new-token-id (+ (var-get last-token-id) u1))
     (parent-metadata (unwrap-panic (map-get? diamond-metadata parent-id)))
     (parent-origin (get mine-origin parent-metadata))
-    (child-carats (get carats child-data))
-    (child-color (get color child-data))
-    (child-clarity (get clarity child-data))
-    (child-uri (get metadata-uri child-data))
   )
-    ;; Validate child data
-    (asserts! (> child-carats u0) (panic ERR_INVALID_CHILD_DATA))
-    (asserts! (is-valid-color child-color) (panic ERR_INVALID_STRING))
-    (asserts! (is-valid-clarity child-clarity) (panic ERR_INVALID_STRING))
-    (asserts! (is-valid-metadata-uri child-uri) (panic ERR_INVALID_STRING))
-
     (unwrap-panic (nft-mint? diamond-twin new-token-id owner))
     (map-set diamond-metadata new-token-id {
       parent-id: (some parent-id),
       is-rough: false,
-      carats: child-carats,
-      color: child-color,
-      clarity: child-clarity,
+      carats: (get carats child-data),
+      color: (get color child-data),
+      clarity: (get clarity child-data),
       mine-origin: parent-origin,
-      metadata-uri: child-uri
+      metadata-uri: (get metadata-uri child-data)
     })
     (var-set last-token-id new-token-id)
     {
@@ -306,13 +319,6 @@
       tokens: (unwrap-panic (as-max-len? (append current-tokens new-token-id) u10))
     }
   )
-)
-
-;; @desc Helper function to extract tokens from fold result - DEPRECATED, now using direct access
-;; @param fold-result: Result from mint-child-stone-fold
-;; @returns (list 10 uint): List of token IDs
-(define-private (extract-tokens (fold-result {owner: principal, parent-id: uint, tokens: (list 10 uint)}))
-  (get tokens fold-result)
 )
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
